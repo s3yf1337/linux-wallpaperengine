@@ -286,9 +286,16 @@ pub struct QueryArgs {
     pub search_text: Option<String>,
     pub required_tags: Option<Vec<String>>,
     pub excluded_tags: Option<Vec<String>>,
-    /// Sort order: "newest", "subscribers", "rating", "trending", "updated"
+    /// Sort order (same values as Wallpaper Engine):
+    /// "top_rated", "trend_year", "trend_month", "trend_week", "trend_today",
+    /// "most_recent", "most_up_votes", "subscriptions".
     #[serde(default)]
     pub sort: Option<String>,
+    /// Wallpaper Engine's "Mobile compatible" filter: requires the mobile EULA
+    /// key-value tag and hides Application/Web submissions (done in the UI as
+    /// excluded tags).
+    #[serde(default)]
+    pub mobile_compatible: Option<bool>,
 }
 
 /// `workshop_query` — issue a UGC query for all Wallpaper Engine workshop items,
@@ -312,26 +319,19 @@ pub async fn workshop_query(
     let args = args.unwrap_or_default();
     let page = args.page.unwrap_or(1).max(1);
     let ugc = client.ugc();
-    // Text search needs RankedByTextSearch; otherwise publication date is fine.
-    let has_text = args
-        .search_text
-        .as_deref()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    let query_type = match args.sort.as_deref() {
-        Some("subscribers") => UGCQueryType::RankedByTotalUniqueSubscriptions,
-        Some("rating") => UGCQueryType::RankedByVote,
-        Some("trending") => UGCQueryType::RankedByTrend,
-        Some("favorites") | Some("updated") => UGCQueryType::RankedByLastUpdatedDate,
-        _ => {
-            if has_text {
-                UGCQueryType::RankedByTextSearch
-            } else {
-                UGCQueryType::RankedByPublicationDate
-            }
-        }
+    // Wallpaper Engine's exact sort order. Trend queries use SetRankedByTrendDays
+    // (365 / 30 / 7 / 1 days); the other modes map directly to Steam's query types.
+    let (query_type, trend_days) = match args.sort.as_deref().unwrap_or("trend_year") {
+        "top_rated" => (UGCQueryType::RankedByVote, None),
+        "trend_month" => (UGCQueryType::RankedByTrend, Some(30)),
+        "trend_week" => (UGCQueryType::RankedByTrend, Some(7)),
+        "trend_today" => (UGCQueryType::RankedByTrend, Some(1)),
+        "most_recent" => (UGCQueryType::RankedByPublicationDate, None),
+        "most_up_votes" => (UGCQueryType::RankedByVotesUp, None),
+        "subscriptions" => (UGCQueryType::RankedByTotalUniqueSubscriptions, None),
+        _ => (UGCQueryType::RankedByTrend, Some(365)),
     };
-    let q: QueryHandle = ugc
+    let mut q: QueryHandle = ugc
         .query_all(
             query_type,
             UGCType::Items,
@@ -339,7 +339,15 @@ pub async fn workshop_query(
             page,
         )
         .map_err(|_: CreateQueryError| "failed to create UGC query".to_string())?;
+    if let Some(days) = trend_days {
+        q = q.set_ranked_by_trend_days(days);
+    }
     let q = q.include_long_desc(true).include_key_value_tags(true);
+    let q = if args.mobile_compatible.unwrap_or(false) {
+        q.add_required_key_value_tag("app_workshop_eula_version", "3")
+    } else {
+        q
+    };
     let q = if let Some(t) = args.search_text.as_deref().filter(|s| !s.is_empty()) {
         q.set_search_text(t)
     } else {

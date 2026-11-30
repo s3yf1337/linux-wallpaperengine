@@ -34,6 +34,15 @@ pub struct Wallpaper {
     pub size: String,
     #[serde(default)]
     pub audio: bool,
+    /// Workshop content rating (`Everyone`, `Questionable`, `Mature`).
+    #[serde(default)]
+    pub rating: String,
+    /// Approved by the Wallpaper Engine team.
+    #[serde(default)]
+    pub approved: bool,
+    /// Workshop category (`Wallpaper` / `Preset`).
+    #[serde(default)]
+    pub category: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -329,6 +338,21 @@ pub fn parse_dir(d: &Path) -> Option<Wallpaper> {
 
     let preview = find_preview(d, &data);
     let thumb = ensure_thumb(name, &preview);
+    let rating = data
+        .get("contentrating")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let approved = data
+        .get("approved")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let category = data
+        .get("category")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Wallpaper".into());
 
     Some(Wallpaper {
         id: name.to_string(),
@@ -351,6 +375,9 @@ pub fn parse_dir(d: &Path) -> Option<Wallpaper> {
         size_bytes: size_b,
         size: fmt_size(size_b),
         audio,
+        rating,
+        approved,
+        category,
     })
 }
 
