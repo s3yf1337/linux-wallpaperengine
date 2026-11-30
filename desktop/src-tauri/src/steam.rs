@@ -502,6 +502,7 @@ pub async fn workshop_color_search(
     let mut scanned: u32 = 0;
     let mut total_results: u32 = 0;
     let mut pages_done: u32 = 0;
+    let started = std::time::Instant::now();
 
     for page in 1..=max_pages {
         let mut qargs = args.query.clone();
@@ -545,7 +546,7 @@ pub async fn workshop_color_search(
             let mut c = cache;
             let metas_for_worker = metas;
             tokio::task::spawn_blocking(move || {
-                let palettes = crate::colors::ensure_palettes(&mut c, &metas_for_worker, 10);
+                let palettes = crate::colors::ensure_palettes(&mut c, &metas_for_worker, 16);
                 (c, palettes)
             })
             .await
@@ -571,6 +572,7 @@ pub async fn workshop_color_search(
                 "scanned": scanned,
                 "matched": matches.len(),
                 "total": total_results,
+                "items": &matches,
             }),
         );
 
@@ -578,6 +580,9 @@ pub async fn workshop_color_search(
             break;
         }
         if pages_done.saturating_mul(50) >= total_results {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(25) {
             break;
         }
     }

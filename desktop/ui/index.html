@@ -1202,6 +1202,12 @@ function renderGrid(list){
   grid.classList.toggle('list', state.view==='list');
   grid.style.minHeight = '';
   if(!list.length){
+    if(state.tab==='workshop' && state.colorMode && state.color.searching){
+      grid.innerHTML = '<div class="grid-empty">'+svg('search','i-lg')
+        + '<div>Scanning compressed previews…</div>'
+        + '<div class="filter-note">'+state.color.scanned+' previews · '+state.color.matched+' matches</div></div>';
+      return;
+    }
     grid.innerHTML = '<div class="grid-empty">'+svg('search','i-lg')
       + '<div>Nothing found for the current filters.</div>'
       + '<button class="link-btn" id="clearAll">Reset filters</button></div>';
@@ -1843,9 +1849,8 @@ function scheduleColorSearch(delay){
   _colorTimer = setTimeout(() => {
     if(!colorActive()) return;
     if(state.color.searching){
-      // A scan is already running. Mark it stale and queue one rerun with the
-      // latest colour/settings once it finishes.
-      state.color.scanId++;
+      // Keep the running scan's progress and matches visible; rerun with the
+      // latest colour/settings as soon as it finishes.
       state.color.pending = true;
       return;
     }
@@ -2051,6 +2056,13 @@ function listenWorkshop(){
     if(scanBar){
       const frac = (p.page || 1) / Math.max(1, p.maxPages || state.color.depth);
       scanBar.style.width = Math.min(92, 8 + 84 * frac) + '%';
+    }
+    // Show matches as they are found instead of waiting for the whole scan.
+    if(Array.isArray(p.items)){
+      state.wsItems = p.items;
+      state.wsTotal = p.scanned || p.items.length;
+      state.color.matched = p.items.length;
+      applyFilters();
     }
   });
   listen('workshop-download-progress', ev=>{
