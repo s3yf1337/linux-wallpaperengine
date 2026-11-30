@@ -22,3 +22,6 @@ tools/puppet-baselines/
 .worktrees/
 # generated rendering debug screenshots
 out_p2_*.png
+
+# Local compatibility reports (screenshots of Workshop artwork, never publish)
+compat-report/

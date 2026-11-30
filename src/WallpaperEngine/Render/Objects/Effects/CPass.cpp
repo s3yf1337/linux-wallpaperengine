@@ -376,10 +376,10 @@ void CPass::setupRenderUniforms () {
 		break;
 	    // TODO: THESE MIGHT NEED SPECIAL TREATMENT? IDK ONLY SUPPORT 1 FOR NOW
 	    case Vector4:
-		glUniform4fv (value->id, 1, glm::value_ptr (*static_cast<const glm::vec4*> (value->value)));
+		glUniform4fv (value->id, value->count, glm::value_ptr (*static_cast<const glm::vec4*> (value->value)));
 		break;
 	    case Vector3:
-		glUniform3fv (value->id, 1, glm::value_ptr (*static_cast<const glm::vec3*> (value->value)));
+		glUniform3fv (value->id, value->count, glm::value_ptr (*static_cast<const glm::vec3*> (value->value)));
 		break;
 	    case Vector2:
 		glUniform2fv (value->id, 1, glm::value_ptr (*static_cast<const glm::vec2*> (value->value)));
@@ -555,19 +555,34 @@ void CPass::setGeometryCallback (
     this->m_cleanupAttribsCallback = std::move (cleanupAttribs);
 }
 
-GLuint CPass::compileShader (const char* shader, GLuint type) {
+GLuint CPass::compileShader (const char* source, GLuint type) {
     // reserve shaders in OpenGL
     const GLuint shaderID = glCreateShader (type);
-
-    glShaderSource (shaderID, 1, &shader, nullptr);
-    glCompileShader (shaderID);
+    std::string current = source;
+    const char* shader = current.c_str ();
 
     GLint result = GL_FALSE;
     int infoLogLength = 0;
 
-    // ensure the vertex shader was correctly compiled
-    glGetShaderiv (shaderID, GL_COMPILE_STATUS, &result);
-    glGetShaderiv (shaderID, GL_INFO_LOG_LENGTH, &infoLogLength);
+    // some drivers reject implicit vector casts that HLSL (and glslang) accept; fix those spots and retry
+    for (int attempt = 0; attempt < 8; attempt++) {
+	shader = current.c_str ();
+	glShaderSource (shaderID, 1, &shader, nullptr);
+	glCompileShader (shaderID);
+	glGetShaderiv (shaderID, GL_COMPILE_STATUS, &result);
+	glGetShaderiv (shaderID, GL_INFO_LOG_LENGTH, &infoLogLength);
+	if (result == GL_TRUE || infoLogLength <= 0) {
+	    break;
+	}
+	std::string log (infoLogLength + 1, '\0');
+	glGetShaderInfoLog (shaderID, infoLogLength, nullptr, log.data ());
+	log.resize (strlen (log.c_str ()));
+	auto fixed = Shaders::GLSLContext::fixDriverError (current, log);
+	if (fixed.empty ()) {
+	    break;
+	}
+	current = std::move (fixed);
+    }
 
     if (infoLogLength > 0) {
 	const auto logBuffer = new char[infoLogLength + 1];
@@ -626,35 +641,53 @@ void CPass::setupShaders () {
 	this->m_override.textures, this->m_override.constants
     );
 
-    const auto [vertex, fragment]
+    auto [vertex, fragment]
 	= Shaders::GLSLContext::get ().toGlsl (this->m_shader->vertex (), this->m_shader->fragment ());
 
-    // compile the shaders
-    const GLuint vertexShaderID = compileShader (vertex.c_str (), GL_VERTEX_SHADER);
-    const GLuint fragmentShaderID = compileShader (fragment.c_str (), GL_FRAGMENT_SHADER);
-    // create the final program
-    this->m_programID = glCreateProgram ();
-    // link the shaders together
-    glAttachShader (this->m_programID, vertexShaderID);
-    glAttachShader (this->m_programID, fragmentShaderID);
-    glLinkProgram (this->m_programID);
-    // check that the shader was properly linked
+    GLuint vertexShaderID = 0;
+    GLuint fragmentShaderID = 0;
     GLint result = GL_FALSE;
-    int infoLogLength = 0;
+    std::string message;
+    // NVIDIA reports implicit vector casts (which HLSL and glslang accept) only when linking: fix the spot in
+    // the shader the error points to and link again
+    for (int attempt = 0; attempt < 8; attempt++) {
+	if (attempt > 0) {
+	    glDeleteProgram (this->m_programID);
+	    glDeleteShader (vertexShaderID);
+	    glDeleteShader (fragmentShaderID);
+	}
+	// compile the shaders
+	vertexShaderID = compileShader (vertex.c_str (), GL_VERTEX_SHADER);
+	fragmentShaderID = compileShader (fragment.c_str (), GL_FRAGMENT_SHADER);
+	// create the final program
+	this->m_programID = glCreateProgram ();
+	// link the shaders together
+	glAttachShader (this->m_programID, vertexShaderID);
+	glAttachShader (this->m_programID, fragmentShaderID);
+	glLinkProgram (this->m_programID);
+	// check that the shader was properly linked
+	int infoLogLength = 0;
+	glGetProgramiv (this->m_programID, GL_LINK_STATUS, &result);
+	glGetProgramiv (this->m_programID, GL_INFO_LOG_LENGTH, &infoLogLength);
+	message.clear ();
+	if (infoLogLength > 0) {
+	    message.assign (infoLogLength + 1, '\0');
+	    glGetProgramInfoLog (this->m_programID, infoLogLength, nullptr, message.data ());
+	    message.resize (strlen (message.c_str ()));
+	}
+	if (result == GL_TRUE) {
+	    break;
+	}
+	if (auto fixed = Shaders::GLSLContext::fixDriverError (fragment, message); !fixed.empty ()) {
+	    fragment = std::move (fixed);
+	} else if (auto fixedVertex = Shaders::GLSLContext::fixDriverError (vertex, message); !fixedVertex.empty ()) {
+	    vertex = std::move (fixedVertex);
+	} else {
+	    break;
+	}
+    }
 
-    glGetProgramiv (this->m_programID, GL_LINK_STATUS, &result);
-    glGetProgramiv (this->m_programID, GL_INFO_LOG_LENGTH, &infoLogLength);
-
-    if (infoLogLength > 0) {
-	const auto logBuffer = new char[infoLogLength + 1];
-	// ensure logBuffer ends with a \0
-	memset (logBuffer, 0, infoLogLength + 1);
-	// get information about the error
-	glGetProgramInfoLog (this->m_programID, infoLogLength, nullptr, logBuffer);
-	// throw an exception about the issue
-	const std::string message = logBuffer;
-	// free the buffer
-	delete[] logBuffer;
+    if (!message.empty ()) {
 	if (result == GL_FALSE) {
 	    // shader compilation failed completely, throw an exception
 	    sLog.exception (message);
@@ -853,17 +886,20 @@ void CPass::setupUniforms () {
     const auto& sceneData = this->m_renderable.getScene ().getScene ();
     const auto& recorder = this->m_renderable.getScene ().getAudioContext ().getRecorder ();
 
+    // by address, not by value: timeline animations, scripts and user settings change these while the scene runs
     // lighting variables
-    this->addUniform ("g_LightAmbientColor", sceneData.colors.ambient->value->getVec3 ());
-    this->addUniform ("g_LightSkylightColor", sceneData.colors.skylight->value->getVec3 ());
-    // register variables like brightness and alpha with some default value
-    this->addUniform ("g_Brightness", renderable.getBrightness ());
-    this->addUniform ("g_UserAlpha", renderable.getUserAlpha ());
-    this->addUniform ("g_Alpha", renderable.getAlpha ());
-    this->addUniform ("g_Color", renderable.getColor ());
-    this->addUniform ("g_Color4", renderable.getColor4 ());
+    this->addUniform ("g_LightAmbientColor", &sceneData.colors.ambient->value->getVec3 ());
+    this->addUniform ("g_LightSkylightColor", &sceneData.colors.skylight->value->getVec3 ());
+    this->addUniform ("g_LightsPosition", scene.getLightPositions (), 4);
+    this->addUniform ("g_LightsColorPremultiplied", scene.getLightColors (), 3);
+    // object brightness, alpha and color
+    this->addUniform ("g_Brightness", &renderable.getBrightness ());
+    this->addUniform ("g_UserAlpha", &renderable.getUserAlpha ());
+    this->addUniform ("g_Alpha", &renderable.getAlpha ());
+    this->addUniform ("g_Color", &renderable.getColor ());
+    this->addUniform ("g_Color4", &renderable.getColor4 ());
     if (!this->m_uniforms.contains ("g_CompositeColor")) {
-	this->addUniform ("g_CompositeColor", renderable.getCompositeColor ());
+	this->addUniform ("g_CompositeColor", &renderable.getCompositeColor ());
     }
     // add some external variables
     this->addUniform ("g_Time", &g_Time);
@@ -1069,8 +1105,8 @@ void CPass::addUniform (const std::string& name, glm::vec3 value) {
     this->addUniform (name, UniformType::Vector3, value);
 }
 
-void CPass::addUniform (const std::string& name, const glm::vec3* value) {
-    this->addUniform (name, UniformType::Vector3, value, 1);
+void CPass::addUniform (const std::string& name, const glm::vec3* value, const int count) {
+    this->addUniform (name, UniformType::Vector3, value, count);
 }
 
 void CPass::addUniform (const std::string& name, const glm::vec3** value) {
@@ -1081,8 +1117,8 @@ void CPass::addUniform (const std::string& name, const glm::vec4 value) {
     this->addUniform (name, UniformType::Vector4, value);
 }
 
-void CPass::addUniform (const std::string& name, const glm::vec4* value) {
-    this->addUniform (name, UniformType::Vector4, value, 1);
+void CPass::addUniform (const std::string& name, const glm::vec4* value, const int count) {
+    this->addUniform (name, UniformType::Vector4, value, count);
 }
 
 void CPass::addUniform (const std::string& name, const glm::vec4** value) {

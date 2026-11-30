@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <fstream>
 #include <numeric>
 #include <unistd.h>
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -40,6 +41,92 @@ using namespace WallpaperEngine::Assets;
 using namespace WallpaperEngine::Application;
 using namespace WallpaperEngine::Data::Model;
 using namespace WallpaperEngine::FileSystem;
+using WallpaperEngine::Data::JSON::JSON;
+
+namespace {
+JSON readProject (const std::filesystem::path& folder) {
+    std::ifstream file (folder / "project.json");
+
+    if (!file) {
+	sLog.exception ("Cannot open ", folder / "project.json");
+    }
+
+    return WallpaperEngine::Data::JSON::parseLenient (
+	std::string (std::istreambuf_iterator<char> (file), std::istreambuf_iterator<char> ())
+    );
+}
+
+/**
+ * A Workshop preset holds no wallpaper of its own: it is a set of property values (and maybe media) for the
+ * wallpaper named by "dependency", which sits next to it in the Workshop folder.
+ *
+ * @return The preset's host folder, or nothing for an ordinary wallpaper
+ */
+std::optional<std::filesystem::path> presetHost (const std::filesystem::path& folder, const JSON& project) {
+    const auto dependency = project.find ("dependency");
+    auto type = project.value ("type", std::string ());
+    std::ranges::transform (type, type.begin (), tolower);
+
+    if (dependency == project.end () || (!type.empty () && type != "preset")) {
+	return std::nullopt;
+    }
+
+    std::string id;
+
+    if (dependency->is_number_unsigned ()) {
+	id = std::to_string (dependency->get<uint64_t> ());
+    } else if (dependency->is_string ()) {
+	id = dependency->get<std::string> ();
+    }
+
+    // Workshop ids are numeric; anything else could point outside the Workshop folder
+    if (id.empty () || !std::ranges::all_of (id, [] (const unsigned char c) { return std::isdigit (c); })) {
+	sLog.exception ("Invalid preset dependency ", dependency->dump ());
+    }
+
+    // "…/123/" has an empty file name: step over it to reach the Workshop folder
+    auto host = (folder.has_filename () ? folder : folder.parent_path ()).parent_path () / id;
+
+    if (!std::filesystem::is_directory (host)) {
+	sLog.exception ("This preset needs Workshop item ", id, ", which is not installed");
+    }
+
+    return host;
+}
+
+/**
+ * @return The project to run from a wallpaper folder and the folders its files come from, highest priority first
+ */
+std::pair<JSON, std::vector<std::filesystem::path>> resolveProject (const std::filesystem::path& folder) {
+    auto project = readProject (folder);
+    const auto host = presetHost (folder, project);
+
+    if (!host.has_value ()) {
+	return { std::move (project), { folder } };
+    }
+
+    // the host's project with the preset's values as defaults; presets of presets aren't followed
+    auto result = readProject (*host);
+    result["title"] = project.value ("title", result.value ("title", std::string ()));
+
+    const auto values = project.find ("preset");
+    const auto general = result.find ("general");
+
+    if (values != project.end () && values->is_object () && general != result.end () && general->is_object ()) {
+	if (const auto properties = general->find ("properties");
+	    properties != general->end () && properties->is_object ()) {
+	    for (const auto& [key, value] : values->items ()) {
+		if (const auto property = properties->find (key);
+		    property != properties->end () && property->is_object ()) {
+		    (*property)["value"] = value;
+		}
+	    }
+	}
+    }
+
+    return { std::move (result), { folder, *host } };
+}
+} // namespace
 
 void CustomGLDebugCallback (
     GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar* message, const void* userParam
@@ -75,22 +162,25 @@ void WallpaperApplication::initializeSubsystems () {
     m_mediaSource = std::make_unique<WallpaperEngine::Media::DBusMediaSource> (std::chrono::milliseconds (2000));
 }
 
-AssetLocatorUniquePtr WallpaperApplication::setupAssetLocator (const std::string& bg) const {
+AssetLocatorUniquePtr
+WallpaperApplication::setupAssetLocator (const std::vector<std::filesystem::path>& folders) const {
     auto container = std::make_unique<Container> ();
-
-    const std::filesystem::path path = bg;
 
     container->registerAdapterFactory (std::make_unique<MediaCoverFactory> (*this->m_mediaSource));
     container->mount ("$mediaThumbnail", "$mediaThumbnail");
-    container->mount (path, "/");
 
-    try {
-	container->mount (path / "scene.pkg", "/");
-    } catch (std::runtime_error&) { }
+    // the first mount that has a file wins
+    for (const auto& folder : folders) {
+	container->mount (folder, "/");
 
-    try {
-	container->mount (path / "gifscene.pkg", "/");
-    } catch (std::runtime_error&) { }
+	try {
+	    container->mount (folder / "scene.pkg", "/");
+	} catch (std::runtime_error&) { }
+
+	try {
+	    container->mount (folder / "gifscene.pkg", "/");
+	} catch (std::runtime_error&) { }
+    }
 
     try {
 	container->mount (this->m_context.settings.general.assets, "/");
@@ -224,8 +314,8 @@ void WallpaperApplication::loadBackgrounds () {
 }
 
 ProjectUniquePtr WallpaperApplication::loadBackground (const std::string& bg) {
-    auto container = this->setupAssetLocator (bg);
-    auto json = WallpaperEngine::Data::JSON::JSON::parse (container->readString ("project.json"));
+    auto [json, folders] = resolveProject (bg);
+    auto container = this->setupAssetLocator (folders);
 
     // when a background is loaded, reset the screenshot variables
     // this allows taking screenshots after a background changes
@@ -238,6 +328,9 @@ ProjectUniquePtr WallpaperApplication::loadBackground (const std::string& bg) {
 	}
 
 	this->m_screenShotTaken = false;
+	const char* seconds = std::getenv ("WALLORA_SCREENSHOT_SECONDS");
+	this->m_screenshotNotBefore = std::chrono::steady_clock::now ()
+	    + std::chrono::milliseconds (seconds != nullptr ? static_cast<int> (std::atof (seconds) * 1000) : 0);
     }
 
     return WallpaperEngine::Data::Parsers::ProjectParser::parse (json, std::move (container));
@@ -347,8 +440,7 @@ bool WallpaperApplication::makeAnyViewportCurrent () const {
 bool WallpaperApplication::preflightWallpaper (const std::string& path) {
     try {
 	// avoid mutating state, just ensure project.json parses
-	auto container = this->setupAssetLocator (path);
-	const auto json = WallpaperEngine::Data::JSON::JSON::parse (container->readString ("project.json"));
+	const auto json = resolveProject (path).first;
 	if (!json.contains ("type") || !json.contains ("file")) {
 	    sLog.error ("Preflight failed for ", path, ": missing required fields");
 	    return false;
@@ -572,6 +664,9 @@ void WallpaperApplication::takeScreenshot (const std::filesystem::path& filename
 	const auto& wallpaper = wallpaperIt->second;
 	const int vpWidth = viewport->viewport.z - viewport->viewport.x;
 	const int vpHeight = viewport->viewport.w - viewport->viewport.y;
+
+	// drop errors left over by rendering, so the check below only judges the read itself
+	while (glGetError () != GL_NO_ERROR) { }
 
 	// bind the wallpaper's FBO to read from it directly
 	// this is more reliable than the default framebuffer on some drivers (NVIDIA/Wayland)
@@ -885,6 +980,8 @@ void WallpaperApplication::render () {
 	g_TimeLast = g_Time;
 	// calculate the current time value
 	g_Time = m_videoDriver->getRenderTime ();
+	// move timeline animations before anything reads their values this frame
+	DynamicValue::advanceAnimations (g_Time);
 	// update audio recorder
 	m_audioDriver->update ();
 	// update the media source
@@ -943,7 +1040,8 @@ void WallpaperApplication::render () {
 	return;
     }
 
-    if (this->m_videoDriver->getFrameCounter () < this->m_nextFrameScreenshot) {
+    if (this->m_videoDriver->getFrameCounter () < this->m_nextFrameScreenshot
+	|| std::chrono::steady_clock::now () < this->m_screenshotNotBefore) {
 	return;
     }
 

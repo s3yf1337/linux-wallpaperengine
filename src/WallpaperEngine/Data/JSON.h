@@ -2,6 +2,7 @@
 
 #include "Builders/ColorBuilder.h"
 
+#include <cctype>
 #include <glm/detail/qualifier.hpp>
 #include <glm/detail/type_vec1.hpp>
 #include <nlohmann/json.hpp>
@@ -154,5 +155,45 @@ private:
      */
     [[nodiscard]] const base_type& base () const { return *static_cast<const base_type*> (this); }
 };
+
+/**
+ * Parses a Workshop file. Wallpaper Engine's own parser accepts trailing commas ("[1, 2,]"), and some
+ * wallpapers ship files with them; when strict parsing fails, those commas are dropped and parsing is
+ * retried, so the original error still surfaces for anything else.
+ */
+inline JSON parseLenient (const std::string& text) {
+    try {
+	return JSON::parse (text);
+    } catch (const nlohmann::json::parse_error&) {
+	std::string cleaned;
+	cleaned.reserve (text.size ());
+	bool inString = false;
+	for (size_t index = 0; index < text.size (); index++) {
+	    const char current = text[index];
+	    if (inString) {
+		cleaned += current;
+		if (current == '\\' && index + 1 < text.size ()) {
+		    cleaned += text[++index];
+		} else if (current == '"') {
+		    inString = false;
+		}
+		continue;
+	    }
+	    if (current == '"') {
+		inString = true;
+	    } else if (current == ',') {
+		size_t next = index + 1;
+		while (next < text.size () && std::isspace (static_cast<unsigned char> (text[next]))) {
+		    next++;
+		}
+		if (next < text.size () && (text[next] == ']' || text[next] == '}')) {
+		    continue; // trailing comma
+		}
+	    }
+	    cleaned += current;
+	}
+	return JSON::parse (cleaned);
+    }
+}
 
 } // namespace WallpaperEngine::Data::JSON

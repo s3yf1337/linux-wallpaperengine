@@ -1,0 +1,41 @@
+# Maintainer: kuroamescript <357865760+kuroamescript@users.noreply.github.com>
+# Fork of linux-wallpaperengine (Alexis Maiquez) used by Wallora.
+pkgname=wallora-renderer
+pkgver=0.4.0
+pkgrel=1
+pkgdesc="Wallpaper Engine renderer for Linux used by Wallora (fork of linux-wallpaperengine with puppet animation)"
+arch=('x86_64')
+url="https://github.com/kuroamescript/wallora-renderer"
+license=('GPL-3.0-only')
+depends=('lz4' 'ffmpeg' 'mpv' 'glfw' 'glew' 'freeglut' 'libpulse' 'libcups' 'at-spi2-core' 'nss' 'libxcomposite' 'libxdamage' 'nspr')
+makedepends=('git' 'cmake' 'sdl2' 'glm' 'wayland-protocols' 'xorg-xrandr')
+# WALLORA_RENDERER_REF lets CI build the checked out commit instead of the release tag
+source=("${pkgname}::git+${url}.git#${WALLORA_RENDERER_REF:-tag=v${pkgver}}")
+sha512sums=('SKIP')
+options=('!debug')   # no separate debug package in the releases
+
+prepare() {
+    cd "$pkgname"
+    git submodule update --init --recursive
+}
+
+build() {
+    cmake -B build -S "$pkgname" \
+        -DCMAKE_BUILD_TYPE='Release' \
+        -DCMAKE_INSTALL_PREFIX="/opt/${pkgname}" \
+        -Wno-dev \
+        -DCMAKE_CXX_FLAGS="-ffat-lto-objects -Wno-builtin-macro-redefined" \
+        -DCMAKE_C_FLAGS="-Wno-builtin-macro-redefined"
+    cmake --build build
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install build
+    install -d -m755 "${pkgdir}/usr/bin"
+    cat > "${pkgdir}/usr/bin/${pkgname}" << WRAPPER
+#!/bin/bash
+export LD_LIBRARY_PATH="/opt/${pkgname}/lib:\$LD_LIBRARY_PATH"
+cd /opt/${pkgname} && exec ./linux-wallpaperengine "\$@"
+WRAPPER
+    chmod 755 "${pkgdir}/usr/bin/${pkgname}" "${pkgdir}/opt/${pkgname}/linux-wallpaperengine"
+}

@@ -14,6 +14,10 @@ ReadStreamSharedPtr VirtualAdapter::open (const std::filesystem::path& path) con
 	throw std::filesystem::filesystem_error ("Cannot find file", path, std::error_code ());
     }
 
+    // the same stream is handed out on every open: rewind it, or every reader after the first gets nothing
+    // (e.g. only the first object of a scene got the built-in copy shader)
+    file->second->clear ();
+    file->second->seekg (0, std::ios::beg);
     return file->second;
 }
 

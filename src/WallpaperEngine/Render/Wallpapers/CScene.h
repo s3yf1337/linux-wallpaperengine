@@ -3,7 +3,9 @@
 #include "WallpaperEngine/Render/Camera.h"
 
 #include "WallpaperEngine/Render/CWallpaper.h"
+
 #include "WallpaperEngine/Scripting/ScriptEngine.h"
+#include <array>
 
 namespace WallpaperEngine::Render {
 class Camera;
@@ -45,6 +47,11 @@ public:
     [[nodiscard]] const std::vector<CObject*>& getObjectsByRenderOrder () const;
     [[nodiscard]] const CObject* getObject (int id) const;
 
+    /** g_LightsPosition: the four slots of the scene's older ("point") lights */
+    [[nodiscard]] const glm::vec3* getLightPositions () const;
+    /** g_LightsColorPremultiplied: three slot colors, the fourth slot's color in their alpha */
+    [[nodiscard]] const glm::vec4* getLightColors () const;
+
 protected:
     void renderFrame (const glm::ivec4& viewport) override;
     void updateMouse (const glm::ivec4& viewport);
@@ -55,6 +62,7 @@ private:
     Render::CObject* createObject (const Object& object);
     Render::CObject* dispatchObjectType (const Object& object);
     void addObjectToRenderOrder (const Object& object);
+    void updateLights ();
 
     std::unique_ptr<Scripting::ScriptEngine> m_scriptEngine;
     std::unique_ptr<Camera> m_camera;
@@ -63,6 +71,10 @@ private:
     std::map<int, CObject*> m_objects = {};
     std::vector<CObject*> m_objectsByRenderOrder = {};
     std::vector<DynamicValue*> m_scriptedValues = {};
+    /** Light objects in file order, which decides their slot */
+    std::vector<const CObject*> m_lights = {};
+    std::array<glm::vec3, 4> m_lightPositions = {};
+    std::array<glm::vec4, 3> m_lightColors = {};
     glm::vec2 m_mousePosition = {};
     glm::vec2 m_mousePositionLast = {};
     glm::vec2 m_mousePositionNormalized = {};

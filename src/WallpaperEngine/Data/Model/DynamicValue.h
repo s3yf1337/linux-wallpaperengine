@@ -13,6 +13,7 @@
 
 namespace WallpaperEngine::Data::Model {
 class DynamicValue;
+struct KeyframeAnimation;
 
 struct ConditionInfo {
     std::string name;
@@ -46,6 +47,7 @@ public:
 	Initialization = 0,
 	Script = 1,
 	User = 2,
+	Animation = 3,
     };
 
     DynamicValue () = default;
@@ -136,12 +138,25 @@ public:
      * Updates the script properties associated with this dynamic value
      */
     void setProperties (std::map<std::string, UserSettingUniquePtr> properties);
+    /**
+     * Plays a timeline animation on this value; it starts at the next call to advanceAnimations
+     *
+     * @param animation
+     */
+    void setAnimation (std::shared_ptr<const KeyframeAnimation> animation);
+    /**
+     * Moves every animated value to the given time, once per frame
+     *
+     * @param seconds The current render time
+     */
+    static void advanceAnimations (float seconds);
 
 private:
     /**
      * Notifies any listeners that the value has changed
      */
     void propagate (UpdateSource source) const;
+    void applyAnimation (float seconds);
 
     std::shared_ptr<bool> m_aliveFlag = std::make_shared<bool> (true);
     std::list<std::function<void (const DynamicValue&, UpdateSource)>> m_listeners = {};
@@ -159,5 +174,8 @@ private:
     std::optional<ConditionInfo> m_condition = std::nullopt;
     /** All the properties this script takes in */
     std::map<std::string, UserSettingUniquePtr> m_properties;
+    std::shared_ptr<const KeyframeAnimation> m_animation = nullptr;
+    /** Render time of the first frame this value was animated in */
+    std::optional<float> m_animationStart = std::nullopt;
 };
 }

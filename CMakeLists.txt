@@ -474,6 +474,8 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Data/Model/UserSetting.h
     src/WallpaperEngine/Data/Model/DynamicValue.h
     src/WallpaperEngine/Data/Model/DynamicValue.cpp
+    src/WallpaperEngine/Data/Model/KeyframeAnimation.h
+    src/WallpaperEngine/Data/Model/KeyframeAnimation.cpp
     src/WallpaperEngine/Data/Model/Property.h
     src/WallpaperEngine/Data/Utils/TypeCaster.h
     src/WallpaperEngine/Data/Utils/BinaryReader.cpp
@@ -557,6 +559,7 @@ if(BUILD_TESTING)
         ${COMMON_SOURCES}
 
         src/WallpaperEngine/Testing/Cases/Example.cpp
+        src/WallpaperEngine/Testing/Cases/KeyframeAnimation.cpp
         src/WallpaperEngine/Testing/Render/TestingOpenGLDriver.cpp
         src/WallpaperEngine/Testing/Render/TestingOpenGLDriver.h
         src/WallpaperEngine/Testing/Input/TestingMouseInput.cpp
@@ -564,6 +567,7 @@ if(BUILD_TESTING)
         src/WallpaperEngine/Testing/Harnesses/RenderHarness.cpp
         src/WallpaperEngine/Testing/Harnesses/RenderHarness.h
         src/WallpaperEngine/Testing/Cases/MouseCoordinates.cpp
+        src/WallpaperEngine/Testing/Cases/NoiseUtils.cpp
         src/WallpaperEngine/Testing/Cases/PropertyParser.cpp
         src/WallpaperEngine/Testing/Cases/PulseAudioPlayingDetector.cpp)
 endif()
@@ -688,7 +692,13 @@ REPLACED_SET_EXECUTABLE_TARGET_PROPERTIES(linux-wallpaperengine-lib)
 add_executable(linux-wallpaperengine
     src/main.cpp)
 
-target_link_libraries (linux-wallpaperengine PUBLIC linux-wallpaperengine-lib)
+# libcef must be a direct dependency of the executable, ahead of libc: its close() interposer looks up the
+# real close() with dlsym(RTLD_NEXT), which only searches libraries loaded after libcef. As a dependency of
+# the intermediate library only, libcef loads after libc and every web wallpaper crashes at startup
+# ("close symbol missing").
+target_link_libraries (linux-wallpaperengine PUBLIC
+    -Wl,--no-as-needed "$<IF:$<CONFIG:Debug>,${CEF_LIB_DEBUG},${CEF_LIB_RELEASE}>" -Wl,--as-needed
+    linux-wallpaperengine-lib)
 
 # Install the main executable and shared library via install(TARGETS)
 # so that CMake automatically strips/replaces the build-time RPATH.

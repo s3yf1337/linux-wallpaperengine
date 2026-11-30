@@ -1,11 +1,23 @@
 #include "DynamicValue.h"
+#include "KeyframeAnimation.h"
 #include "UserSetting.h"
 
 #include "WallpaperEngine/Data/Utils/ScopeGuard.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Scripting/ScriptEngine.h"
 
+#include <unordered_set>
+
 using namespace WallpaperEngine::Data::Model;
+
+namespace {
+/** Values with a timeline animation; each value removes itself when destroyed */
+std::unordered_set<DynamicValue*>& animatedValues () {
+    // never destroyed, so values that outlive other statics can still remove themselves at exit
+    static auto* values = new std::unordered_set<DynamicValue*> ();
+    return *values;
+}
+} // namespace
 
 DynamicValue::DynamicValue (const DynamicValue& other) {
     this->DynamicValue::update (other, UpdateSource::Initialization);
@@ -38,6 +50,7 @@ DynamicValue::DynamicValue (const Model::Color& value) {
 }
 
 DynamicValue::~DynamicValue () {
+    animatedValues ().erase (this);
     // TODO: PROPERLY FIX THESE
     if (this->m_aliveFlag) {
 	*this->m_aliveFlag = false;
@@ -299,5 +312,49 @@ void DynamicValue::setProperties (std::map<std::string, UserSettingUniquePtr> pr
 void DynamicValue::propagate (UpdateSource source) const {
     for (const auto& callback : this->m_listeners) {
 	callback (*this, source);
+    }
+}
+
+void DynamicValue::setAnimation (std::shared_ptr<const KeyframeAnimation> animation) {
+    this->m_animation = std::move (animation);
+    this->m_animationStart = std::nullopt;
+
+    if (this->m_animation != nullptr) {
+	animatedValues ().insert (this);
+    } else {
+	animatedValues ().erase (this);
+    }
+}
+
+void DynamicValue::advanceAnimations (const float seconds) {
+    for (auto* value : animatedValues ()) {
+	value->applyAnimation (seconds);
+    }
+}
+
+void DynamicValue::applyAnimation (const float seconds) {
+    if (!this->m_animationStart.has_value ()) {
+	this->m_animationStart = seconds;
+    }
+
+    const auto value = this->m_animation->sample (seconds - *this->m_animationStart, this->m_vec4);
+
+    switch (this->m_type) {
+	// "value": 1 parses as an integer, but the animation runs between its keys
+	case Int:
+	case Float:
+	    this->update (value.x, UpdateSource::Animation);
+	    break;
+	case Vec2:
+	    this->update (glm::vec2 (value), UpdateSource::Animation);
+	    break;
+	case Vec3:
+	    this->update (glm::vec3 (value), UpdateSource::Animation);
+	    break;
+	case Vec4:
+	    this->update (value, UpdateSource::Animation);
+	    break;
+	default:
+	    break; // text and switches aren't animated on a timeline
     }
 }

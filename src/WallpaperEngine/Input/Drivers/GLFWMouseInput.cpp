@@ -19,11 +19,21 @@ void GLFWMouseInput::update () {
     this->m_leftClick = leftClickState == GLFW_RELEASE ? MouseClickStatus::Released : MouseClickStatus::Clicked;
     this->m_rightClick = rightClickState == GLFW_RELEASE ? MouseClickStatus::Released : MouseClickStatus::Clicked;
 
+    const glm::ivec2 framebufferSize = this->m_driver.getFramebufferSize ();
+
+    // like the Wayland driver: until the cursor has been over the window, report its center, so parallax and
+    // cursor effects start neutral instead of from wherever the cursor is on the desktop
+    this->m_hovered = this->m_hovered || glfwGetWindowAttrib (this->m_driver.getWindow (), GLFW_HOVERED) == GLFW_TRUE;
+
+    if (!this->m_hovered) {
+	this->m_reportedPosition = glm::dvec2 (framebufferSize) / 2.0;
+	return;
+    }
+
     // update current mouse position
     glfwGetCursorPos (this->m_driver.getWindow (), &this->m_mousePosition.x, &this->m_mousePosition.y);
 
     // Convert from GLFW coordinate system (Y=0 at top) to OpenGL coordinate system (Y=0 at bottom)
-    const glm::ivec2 framebufferSize = this->m_driver.getFramebufferSize ();
     this->m_mousePosition.y = static_cast<double> (framebufferSize.y) - this->m_mousePosition.y;
 
     // interpolate to the new position

@@ -38,6 +38,8 @@ void BrowserApp::OnBeforeCommandLineProcessing (const CefString& process_type, C
     command_line->AppendSwitch ("--disable-breakpad");
     command_line->AppendSwitch ("--disable-field-trial-config");
     command_line->AppendSwitch ("--no-experiments");
+    // don't ask the desktop's keyring (KWallet stalls the start by ~25 s in KDE sessions)
+    command_line->AppendSwitchWithValue ("--password-store", "basic");
     // TODO: ACTIVATE THIS IF WE EVER SUPPORT MACOS OFFICIALLY
     /*
 if (process_type.empty()) {

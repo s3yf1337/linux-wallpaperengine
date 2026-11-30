@@ -100,6 +100,14 @@ CScene::CScene (
 	this->addObjectToRenderOrder (*object);
     }
 
+    for (const auto& object : scene->objects) {
+	if (object->is<Light> ()) {
+	    if (const auto* light = this->getObject (object->id); light != nullptr) {
+		this->m_lights.push_back (light);
+	    }
+	}
+    }
+
     // create extra framebuffers for the bloom effect
     this->_rt_4FrameBuffer = this->create (
 	"_rt_4FrameBuffer", TextureFormat_ARGB8888, TextureFlags_ClampUVs, 1.0, { sceneWidth / 4, sceneHeight / 4 },
@@ -322,6 +330,8 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
 
     // run a tick in the javascript logic
     this->getScriptEngine ().tick ();
+    // after the scripts, which may move or switch lights
+    this->updateLights ();
 
     // update main textures for images
     for (const auto& cur : this->m_objectsByRenderOrder) {
@@ -424,6 +434,34 @@ const glm::vec2* CScene::getMousePositionNormalized () const { return &this->m_m
 const glm::vec2* CScene::getParallaxDisplacement () const { return &this->m_parallaxDisplacement; }
 
 const std::vector<CObject*>& CScene::getObjectsByRenderOrder () const { return this->m_objectsByRenderOrder; }
+
+void CScene::updateLights () {
+    // Wallpaper Engine numbers every light object in file order, a fifth one shares slot 0 again and the later one
+    // wins. Only the older "point" lights shine in these slots; hidden ones keep their slot but light nothing.
+    std::array<glm::vec3, 4> colors = {};
+
+    for (size_t index = 0; index < this->m_lights.size (); index++) {
+	const auto* object = this->m_lights[index];
+	const auto& light = *object->getObject ().as<Light> ();
+	const size_t slot = index < colors.size () ? index : 0;
+	const bool shines
+	    = light.type == "point" && light.groupVisible->value->getBool () && !object->hiddenByParent ();
+	const float radius = light.radius->value->getFloat ();
+
+	this->m_lightPositions[slot] = object->resolveTransform (light).origin;
+	// the shaders divide by the squared distance, so the radius is premultiplied in squared
+	colors[slot] = shines ? light.color->value->getVec3 () * light.intensity->value->getFloat () * radius * radius
+			      : glm::vec3 (0.0f);
+    }
+
+    for (size_t slot = 0; slot < this->m_lightColors.size (); slot++) {
+	this->m_lightColors[slot] = glm::vec4 (colors[slot], colors[3][static_cast<int> (slot)]);
+    }
+}
+
+const glm::vec3* CScene::getLightPositions () const { return this->m_lightPositions.data (); }
+
+const glm::vec4* CScene::getLightColors () const { return this->m_lightColors.data (); }
 
 const CObject* CScene::getObject (int id) const {
     const auto object = this->m_objects.find (id);

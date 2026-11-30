@@ -47,6 +47,8 @@ public:
     struct LoadedModule {
 	DynamicValue& value;
 	JSValue module;
+	/** The script's thisLayer, owned by m_layerObjects */
+	JSValue layer;
     };
     struct JSObjectAdapters {
 	std::unique_ptr<Adapters::VectorAdapter<4>> vec4;
@@ -160,8 +162,15 @@ private:
 
     std::map<std::string, std::unique_ptr<Modules::ScriptModule>> m_modules = {};
     std::map<std::string, LoadedModule> m_scriptModules = {};
+    /** One thisLayer object per layer, so properties a script adds to it survive between frames */
+    std::map<const ScriptableObject*, JSValue> m_layerObjects = {};
 
     LoadedModule* m_runningModule = nullptr;
+
+    /** Makes the module the running one: its scriptProperties and its thisLayer */
+    void enterModule (LoadedModule& module);
+    /** Calls one of the module's functions with its value and keeps what it returns, if anything */
+    void runModuleFunction (LoadedModule& module, const char* name);
 
     ScriptLayerHandle m_nextLayerId = 1;
     bool m_layerRegistryReady = false;

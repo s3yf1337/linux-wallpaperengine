@@ -44,6 +44,8 @@ private:
      */
     glm::dvec2 m_mousePosition = {};
     glm::dvec2 m_reportedPosition = {};
+    /** Whether the cursor has been over the window yet */
+    bool m_hovered = false;
     MouseClickStatus m_leftClick = Released;
     MouseClickStatus m_rightClick = Released;
 };

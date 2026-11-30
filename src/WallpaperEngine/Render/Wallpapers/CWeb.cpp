@@ -23,13 +23,13 @@ CWeb::CWeb (
     CefWindowInfo window_info;
     window_info.SetAsWindowless (0);
 
-    this->m_renderHandler = new WebBrowser::CEF::RenderHandler (this);
-
     CefBrowserSettings browserSettings;
-    // documentaion says that 60 fps is maximum value
-    browserSettings.windowless_frame_rate = std::max (60, context.getApp ().getContext ().settings.render.maximumFPS);
+    // follow --fps; CEF accepts 1 to 60
+    browserSettings.windowless_frame_rate
+	= std::clamp (context.getApp ().getContext ().settings.render.maximumFPS, 1, 60);
 
-    this->m_client = new WebBrowser::CEF::BrowserClient (m_renderHandler);
+    // the handler is reference counted: the client owns it, never delete it here
+    this->m_client = new WebBrowser::CEF::BrowserClient (new WebBrowser::CEF::RenderHandler (this));
     // use the custom scheme for the wallpaper's files
     const std::string htmlURL = WPSchemeHandlerFactory::generateSchemeName (this->getWeb ().project.workshopId)
 	+ "://root/" + this->getWeb ().filename;
@@ -52,8 +52,9 @@ void CWeb::setSize (const int width, const int height) {
 	GL_TEXTURE_2D, 0, GL_RGBA8, this->getWidth (), this->getHeight (), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr
     );
 
-    // Notify cef that it was resized(maybe it's not even needed)
+    // the new texture is empty: have CEF paint the whole page again, not only what changes next
     this->m_browser->GetHost ()->WasResized ();
+    this->m_browser->GetHost ()->Invalidate (PET_VIEW);
 }
 
 void CWeb::renderFrame (const glm::ivec4& viewport) {
@@ -118,6 +119,4 @@ void CWeb::updateMouse (const glm::ivec4& viewport) {
 CWeb::~CWeb () {
     CefDoMessageLoopWork ();
     this->m_browser->GetHost ()->CloseBrowser (true);
-
-    delete this->m_renderHandler;
 }

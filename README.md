@@ -6,6 +6,12 @@ on top of the [Almamu/linux-wallpaperengine](https://github.com/Almamu/linux-wal
 This is a fork of [Almamu/linux-wallpaperengine](https://github.com/Almamu/linux-wallpaperengine)
 with added CEF 149 support and a **Rust** tooling layer (no Python).
 
+On branch `scene-wallora` the engine additionally carries the unmerged scene work from
+[kuroamescript/wallora-renderer](https://github.com/kuroamescript/wallora-renderer):
+puppet models of every MDL version, keyframe animations, point lights, hidden groups,
+property scripts, HLSL shader leniency, particle speed-ups and Workshop presets.
+`main` stays on plain upstream.
+
 ## Layout
 
 ```

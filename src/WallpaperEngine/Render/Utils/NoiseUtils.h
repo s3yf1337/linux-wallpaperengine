@@ -117,35 +117,67 @@ inline double perlinNoise (double x, double y, double z) {
     );
 }
 
-// Perlin noise vec3 (3 independent noise samples with different offsets)
-inline glm::vec3 perlinNoiseVec3 (const glm::vec3& p) {
-    return glm::vec3 (
-	static_cast<float> (perlinNoise (p.x, p.y, p.z)),
-	static_cast<float> (perlinNoise (p.x + 89.2, p.y + 33.1, p.z + 57.3)),
-	static_cast<float> (perlinNoise (p.x + 100.3, p.y + 120.1, p.z + 142.2))
-    );
+// Gradient vector behind perlinGrad: perlinGrad (hash, x, y, z) == dot (perlinGradVector (hash), {x, y, z})
+inline glm::dvec3 perlinGradVector (const int hash) {
+    static const glm::dvec3 vectors[16] = {
+	{ 1, 1, 0 }, { -1, 1, 0 }, { 1, -1, 0 }, { -1, -1, 0 }, { 1, 0, 1 }, { -1, 0, 1 }, { 1, 0, -1 }, { -1, 0, -1 },
+	{ 0, 1, 1 }, { 0, -1, 1 }, { 0, 1, -1 }, { 0, -1, -1 }, { 1, 1, 0 }, { 0, -1, 1 }, { -1, 1, 0 }, { 0, -1, -1 },
+    };
+    return vectors[hash & 0xF];
 }
 
-// Curl noise - smooth, swirling patterns ideal for fluid-like particle motion
+// Analytic gradient of perlinNoise: one pass instead of six finite-difference samples
+inline glm::dvec3 perlinNoiseGradient (double x, double y, double z) {
+    const int X = static_cast<int> (std::floor (x)) & 255;
+    const int Y = static_cast<int> (std::floor (y)) & 255;
+    const int Z = static_cast<int> (std::floor (z)) & 255;
+
+    x -= std::floor (x);
+    y -= std::floor (y);
+    z -= std::floor (z);
+
+    const double u = perlinEase (x), v = perlinEase (y), w = perlinEase (z);
+    // derivative of the ease curve: 30t^4 - 60t^3 + 30t^2
+    const double du = 30.0 * x * x * (x - 1.0) * (x - 1.0);
+    const double dv = 30.0 * y * y * (y - 1.0) * (y - 1.0);
+    const double dw = 30.0 * z * z * (z - 1.0) * (z - 1.0);
+
+    const int A = PERLIN_PERM[X] + Y, AA = PERLIN_PERM[A] + Z, AB = PERLIN_PERM[A + 1] + Z;
+    const int B = PERLIN_PERM[X + 1] + Y, BA = PERLIN_PERM[B] + Z, BB = PERLIN_PERM[B + 1] + Z;
+
+    // corner gradients and their dot products, corners a..h = 000, 100, 010, 110, 001, 101, 011, 111
+    const glm::dvec3 ga = perlinGradVector (PERLIN_PERM[AA]), gb = perlinGradVector (PERLIN_PERM[BA]);
+    const glm::dvec3 gc = perlinGradVector (PERLIN_PERM[AB]), gd = perlinGradVector (PERLIN_PERM[BB]);
+    const glm::dvec3 ge = perlinGradVector (PERLIN_PERM[AA + 1]), gf = perlinGradVector (PERLIN_PERM[BA + 1]);
+    const glm::dvec3 gg = perlinGradVector (PERLIN_PERM[AB + 1]), gh = perlinGradVector (PERLIN_PERM[BB + 1]);
+
+    const double va = glm::dot (ga, { x, y, z }), vb = glm::dot (gb, { x - 1, y, z });
+    const double vc = glm::dot (gc, { x, y - 1, z }), vd = glm::dot (gd, { x - 1, y - 1, z });
+    const double ve = glm::dot (ge, { x, y, z - 1 }), vf = glm::dot (gf, { x - 1, y, z - 1 });
+    const double vg = glm::dot (gg, { x, y - 1, z - 1 }), vh = glm::dot (gh, { x - 1, y - 1, z - 1 });
+
+    // perlinNoise written as k0 + k1 u + k2 v + k3 w + k4 uv + k5 vw + k6 wu + k7 uvw
+    const double k1 = vb - va, k2 = vc - va, k3 = ve - va;
+    const double k4 = va - vb - vc + vd, k5 = va - vc - ve + vg, k6 = va - vb - ve + vf;
+    const double k7 = -va + vb + vc - vd + ve - vf - vg + vh;
+
+    return ga + u * (gb - ga) + v * (gc - ga) + w * (ge - ga) + u * v * (ga - gb - gc + gd)
+	+ v * w * (ga - gc - ge + gg) + w * u * (ga - gb - ge + gf)
+	+ u * v * w * (-ga + gb + gc - gd + ge - gf - gg + gh)
+	+ glm::dvec3 (
+	       du * (k1 + k4 * v + k6 * w + k7 * v * w), dv * (k2 + k5 * w + k4 * u + k7 * w * u),
+	       dw * (k3 + k6 * u + k5 * v + k7 * u * v)
+	);
+}
+
+// Curl noise - smooth, swirling patterns ideal for fluid-like particle motion: the curl of three noise fields
+// (perlinNoise at fixed offsets), from their analytic gradients
 inline glm::vec3 curlNoise (const glm::vec3& p) {
-    const float e = 1e-4f;
+    const glm::dvec3 nx = perlinNoiseGradient (p.x, p.y, p.z);
+    const glm::dvec3 ny = perlinNoiseGradient (p.x + 89.2, p.y + 33.1, p.z + 57.3);
+    const glm::dvec3 nz = perlinNoiseGradient (p.x + 100.3, p.y + 120.1, p.z + 142.2);
 
-    glm::vec3 dx (e, 0, 0);
-    glm::vec3 dy (0, e, 0);
-    glm::vec3 dz (0, 0, e);
-
-    glm::vec3 x0 = perlinNoiseVec3 (p - dx);
-    glm::vec3 x1 = perlinNoiseVec3 (p + dx);
-    glm::vec3 y0 = perlinNoiseVec3 (p - dy);
-    glm::vec3 y1 = perlinNoiseVec3 (p + dy);
-    glm::vec3 z0 = perlinNoiseVec3 (p - dz);
-    glm::vec3 z1 = perlinNoiseVec3 (p + dz);
-
-    float x = (y1.z - y0.z) - (z1.y - z0.y);
-    float y = (z1.x - z0.x) - (x1.z - x0.z);
-    float z = (x1.y - x0.y) - (y1.x - y0.x);
-
-    return glm::vec3 (x, y, z) / (2.0f * e);
+    return glm::vec3 (nz.y - ny.z, nx.z - nz.x, ny.x - nx.y);
 }
 
 } // namespace WallpaperEngine::Render::Utils
