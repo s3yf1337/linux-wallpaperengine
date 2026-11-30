@@ -236,6 +236,11 @@
   .exact-toggle:hover, .exact-row:hover{ color:var(--text); }
   .exact-toggle .chk, .exact-row .chk{ width:12px; height:12px; }
   .exact-toggle .chk:checked::after, .exact-row .chk:checked::after{ left:2px; top:-1px; width:4px; height:7px; }
+  .color-row{ display:flex; align-items:center; gap:8px; margin:7px 0; color:var(--dim); font-size:11px; }
+  .color-row input[type="color"]{ width:36px; height:22px; padding:0; border:1px solid var(--border); background:var(--bg); cursor:pointer; }
+  .color-slider{ flex:1; min-width:0; accent-color:var(--accent); }
+  .color-val{ margin-left:auto; color:var(--text); font-variant-numeric:tabular-nums; }
+  .color-row select{ background:var(--bg); border:1px solid var(--border); color:var(--text); font-size:11px; padding:3px 5px; margin-left:auto; }
 
   .side-rail{ display:none; flex-direction:column; align-items:center; gap:4px; padding:10px 0; }
   .sidebar.collapsed .side-rail{ display:flex; }
@@ -804,6 +809,9 @@ const state = {
   filterConfig: { Anime: true, recommendedresolution: false, showotherresolution: true },
   collapsedFilters: new Set(['type','rating','resolution']),
   showFilterSettings: false,
+  // Custom Workshop colour search (not part of the original WE UI).
+  colorMode: false,
+  color: { enabled:false, value:'#ff3366', tolerance:30, depth:12, scanId:0, scanned:0, matched:0, searching:false, pending:false },
   collapsedCats: new Set(),  // collapsed tag category names (legacy)
   favorites: new Set(),      // library wallpaper ids (persisted in localStorage)
   // Wallpaper-specific properties (project.json general.properties)
@@ -1000,6 +1008,13 @@ function loadFilterState(){
     if (typeof src.favoritesOnly === 'boolean') f.favoritesOnly = src.favoritesOnly;
   });
   if (typeof saved.wsSort === 'string' && WS_SORTS.includes(saved.wsSort)) state.wsSort = saved.wsSort;
+  if (saved.color && typeof saved.color === 'object') {
+    const c = saved.color;
+    if (typeof c.enabled === 'boolean') state.color.enabled = c.enabled;
+    if (typeof c.value === 'string' && /^#[0-9a-f]{6}$/i.test(c.value)) state.color.value = c.value;
+    if (typeof c.tolerance === 'number') state.color.tolerance = Math.max(0, Math.min(100, Math.round(c.tolerance)));
+    if ([6, 12, 24].includes(c.depth)) state.color.depth = c.depth;
+  }
   const wsSrc = saved.filters && saved.filters.workshop;
   if (!wsSrc || !wsSrc.tags) applyFilterConfig(state.filters.workshop);
 }
@@ -1008,7 +1023,13 @@ function saveFilterState(){
     localStorage.setItem(FILTER_KEY, JSON.stringify({
       filters: state.filters,
       config: state.filterConfig,
-      wsSort: state.wsSort
+      wsSort: state.wsSort,
+      color: {
+        enabled: !!state.color.enabled,
+        value: state.color.value,
+        tolerance: state.color.tolerance,
+        depth: state.color.depth
+      }
     }));
   }catch(_){}
 }
@@ -1077,6 +1098,20 @@ function renderSidebar(){
   h += '<div class="side-block filter-section">'
     + '<div class="filter-head"><span>Show only:</span></div>'
     + '<div class="filter-body">'+b+'</div></div>';
+
+  if (isWs){
+    let c = '';
+    c += fitem('Search by color', !!state.color.enabled, 'temp', 'colorEnabled', '');
+    c += '<div class="color-row"><input type="color" id="colorPick" value="'+esc(state.color.value)+'"><span>Target color</span></div>';
+    c += '<div class="color-row"><span>Tolerance</span><input type="range" class="color-slider" id="colorTolerance" min="0" max="100" step="1" value="'+state.color.tolerance+'"><span class="color-val" id="colorTolVal">'+state.color.tolerance+'</span></div>';
+    c += '<div class="color-row"><span>Scan depth</span><select id="colorDepth">'
+      + [[6,'Fast (6 pages)'],[12,'Normal (12 pages)'],[24,'Deep (24 pages)']]
+          .map(([v,l]) => '<option value="'+v+'"'+(state.color.depth===v?' selected':'')+'>'+l+'</option>').join('')
+      + '</select></div>';
+    c += '<div class="filter-note">Scans compressed 64px previews in the current sort/filter order and keeps only matching wallpapers. Palettes are cached.</div>';
+    h += filterSection('color', 'Color', c);
+  }
+
 
   b = '';
   const types = isWs ? ['Scene','Video','Web'] : TYPE_TAGS;
@@ -1263,11 +1298,11 @@ function applyFilters(){
   }
   renderGrid(list);
   const total = state.tab==='workshop' ? (state.wsTotal || items.length) : items.length;
-  counter.innerHTML = '<b>'+list.length+'</b> / '+total;
-  // Page nav: show for workshop when we have results
+  counter.innerHTML = '<b>'+list.length+'</b> / '+total+(state.colorMode ? ' scanned' : '');
+  // Page nav: show for workshop when we have results (not during colour scans)
   const pn = $('pageNavWrap');
   if (pn) {
-    pn.style.display = (state.tab === 'workshop' && state.wsItems.length > 0) ? 'block' : 'none';
+    pn.style.display = (state.tab === 'workshop' && state.wsItems.length > 0 && !state.colorMode) ? 'block' : 'none';
   }
   // Update page info
   const pi = $('pageInfo');
@@ -1291,6 +1326,10 @@ function resetFilters(){
   if (tab === 'workshop'){
     state.wsSort = 'trend_year';
     state.wsSortBeforeSearch = null;
+    // Reset Filters returns to normal browsing; colour search is opt-in.
+    state.color.enabled = false;
+    state.colorMode = false;
+    cancelColorScan();
     if (sortSelect) sortSelect.value = 'trend_year';
   }
   saveFilterState();
@@ -1654,6 +1693,7 @@ const steamToggle = $('steamToggle'), steamToggleWrap = $('steamToggleWrap');
 
 function setTab(tab){
   if(tab==='workshop' && !state.steamOn) return;  // blocked unless Steam Mode on
+  if(tab !== 'workshop' && state.color.searching) cancelColorScan();
   state.tab = tab;
   // Wallpaper Engine keeps separate filter state for Installed and Workshop.
   state.term = ''; state.exactMatch = false;
@@ -1681,9 +1721,19 @@ function setTab(tab){
   if(sel && items.find(w=>w.id===sel)) selectWallpaper(sel);
   else if(items[0]) selectWallpaper(items[0].id);
   else renderDetail(null);
-  // For workshop, run query if empty
-  if(tab==='workshop' && state.wsItems.length===0 && !state.wsLoading){
-    runWorkshopQuery();
+  // For workshop, run the appropriate query
+  if(tab==='workshop' && state.steamOn){
+    if(colorActive()){
+      runWorkshopColorSearch();
+    } else if(state.colorMode){
+      state.colorMode = false;
+      state.wsItems = [];
+      state.wsTotal = 0;
+      state.wsPage = 1;
+      runWorkshopQuery();
+    } else if(state.wsItems.length===0 && !state.wsLoading){
+      runWorkshopQuery();
+    }
   }
 }
 
@@ -1718,6 +1768,9 @@ async function toggleSteamMode(on){
     steamToggle.classList.remove('on');
     tabWorkshop.classList.add('disabled');
     state.wsItems = []; state.wsSelectedId = null; state.wsProgress = {}; state.wsInstalled = {};
+    cancelColorScan();
+    state.colorMode = false;
+    state.wsTotal = 0;
     if(state.tab==='workshop') setTab('library');
     else if(state.tab==='library' && state.selectedId) renderDetail(findCurItem(state.selectedId));
     toast('Steam Mode off');
@@ -1753,8 +1806,129 @@ tabWorkshop.addEventListener('click', e=>{
 let _wsScanTimer = 0;
 function clearWsScanTimer(){ if(_wsScanTimer){ clearInterval(_wsScanTimer); _wsScanTimer = 0; } }
 
+/// Query args shared by the normal Workshop query and the colour scan.
+function currentWorkshopArgs(){
+  const f = state.filters.workshop;
+  const required = buildRequired(f);
+  const excluded = buildExclusions(f);
+  let searchText = (state.term || '').trim();
+  if (searchText && state.exactMatch && !searchText.includes('"')) searchText = '"' + searchText + '"';
+  return {
+    page: state.wsPage || 1,
+    searchText: searchText || undefined,
+    requiredTags: required.length ? required : undefined,
+    excludedTags: excluded.length ? excluded : undefined,
+    sort: state.wsSort,
+    mobileCompatible: !!f.mobileCompatible,
+  };
+}
+
+function colorActive(){
+  return state.tab === 'workshop' && state.steamOn && !!state.color.enabled;
+}
+
+function cancelColorScan(){
+  state.color.scanId++;
+  state.color.searching = false;
+  state.color.pending = false;
+  state.wsLoading = false;
+  const scan = $('scan'), scanBar = $('scanBar');
+  if(scan){ scan.style.display = 'none'; scan.classList.remove('is-on'); }
+  if(scanBar) scanBar.style.width = '0%';
+}
+
+let _colorTimer = 0;
+function scheduleColorSearch(delay){
+  clearTimeout(_colorTimer);
+  _colorTimer = setTimeout(() => {
+    if(!colorActive()) return;
+    if(state.color.searching){
+      // A scan is already running. Mark it stale and queue one rerun with the
+      // latest colour/settings once it finishes.
+      state.color.scanId++;
+      state.color.pending = true;
+      return;
+    }
+    runWorkshopColorSearch();
+  }, delay || 350);
+}
+
+async function runWorkshopColorSearch(){
+  if(!colorActive()) return;
+  const scanId = ++state.color.scanId;
+  state.color.searching = true;
+  state.colorMode = true;
+  state.color.scanned = 0;
+  state.color.matched = 0;
+  state.wsLoading = true;
+  state.wsItems = [];
+  state.wsTotal = 0;
+  state.wsPage = 1;
+  state.wsHasMore = false;
+  applyFilters();
+
+  clearWsScanTimer();
+  const scan = $('scan'), scanBar = $('scanBar'), scanFile = $('scanFile');
+  if(scan){ scan.style.display = 'flex'; scan.classList.add('is-on'); }
+  if(scanBar) scanBar.style.width = '8%';
+  if(scanFile) scanFile.textContent = 'color search: requesting page 1…';
+
+  try{
+    const args = Object.assign(currentWorkshopArgs(), {
+      page: 1,
+      color: state.color.value,
+      tolerance: state.color.tolerance / 2,
+      maxPages: state.color.depth,
+      target: 60,
+      scanId,
+    });
+    const j = await invoke('workshop_color_search', { args });
+    if(scanId !== state.color.scanId) return;
+    if(!j.ok) throw new Error(j.error || 'color search failed');
+
+    state.wsItems = j.items || [];
+    state.wsTotal = j.scanned || state.wsItems.length;
+    state.color.scanned = j.scanned || 0;
+    state.color.matched = state.wsItems.length;
+    state.colorMode = true;
+    state.wsPage = 1;
+    state.wsHasMore = false;
+    if(scanBar) scanBar.style.width = '100%';
+    if(scanFile) scanFile.textContent = 'color search: '+state.wsItems.length+' matches / '+state.color.scanned+' previews scanned';
+    setTimeout(() => {
+      if(scanId === state.color.scanId && scan){
+        scan.style.display = 'none';
+        scan.classList.remove('is-on');
+        if(scanBar) scanBar.style.width = '0%';
+      }
+    }, 1400);
+    applyFilters();
+    if(state.wsItems[0]) selectWallpaper(state.wsItems[0].id);
+    else renderDetail(null);
+  } catch(e){
+    if(scanId !== state.color.scanId) return;
+    if(scanBar) scanBar.style.width = '100%';
+    if(scanFile) scanFile.textContent = 'color search failed: '+e.message;
+    setTimeout(() => {
+      if(scanId === state.color.scanId && scan){
+        scan.style.display = 'none';
+        scan.classList.remove('is-on');
+        if(scanBar) scanBar.style.width = '0%';
+      }
+    }, 1800);
+  } finally {
+    state.color.searching = false;
+    if(scanId === state.color.scanId) state.wsLoading = false;
+    if(state.color.pending){
+      state.color.pending = false;
+      runWorkshopColorSearch();
+    }
+  }
+}
+
 async function runWorkshopQuery(opts){
   if(state.wsLoading) return;
+  state.colorMode = false;
   state.wsLoading = true;
   clearWsScanTimer();
   // keepPage: page already set by wsGoPage; else reset to 1
@@ -1767,25 +1941,9 @@ async function runWorkshopQuery(opts){
   let p = 15;
   _wsScanTimer = setInterval(()=>{ p = Math.min(90, p+4); scanBar.style.width = p+'%'; }, 200);
   try{
-    // Build the exact Wallpaper Engine query: required tags come from the
-    // "Show only" section, unchecked options become excluded tags, and the
-    // search text is wrapped in quotes for exact-phrase mode.
-    const f = state.filters.workshop;
-    const required = buildRequired(f);
-    const excluded = buildExclusions(f);
-    let searchText = (opts?.searchText ?? state.term).trim();
-    if (searchText && state.exactMatch && !searchText.includes('"')) searchText = '"' + searchText + '"';
-    const args = {
-      page: state.wsPage || 1,
-      searchText: searchText || undefined,
-      requiredTags: required.length ? required : undefined,
-      excludedTags: excluded.length ? excluded : undefined,
-      sort: state.wsSort,
-      mobileCompatible: !!f.mobileCompatible,
-    };
+    const args = currentWorkshopArgs();
     const j = await apiWorkshopQuery(args);
     if(!j.ok) throw new Error(j.error||'query failed');
-    scanFile.textContent = 'workshop query sent — awaiting Steam response…';
   } catch(e){
     clearWsScanTimer();
     scanBar.style.width = '100%';
@@ -1858,6 +2016,8 @@ function listenWorkshop(){
   }
   listen('workshop-query-results', ev=>{
     const payload = ev.payload || {};
+    // A normal page query may finish after the colour scan took over; drop it.
+    if(state.colorMode || state.color.searching) return;
     clearWsScanTimer();
     state.wsLoading = false;
     const scan = $('scan'), scanBar = $('scanBar'), scanFile = $('scanFile');
@@ -1880,6 +2040,18 @@ function listenWorkshop(){
       toast('Workshop query: '+(payload.error||'failed'), 'err');
     }
     setTimeout(()=>{ scan.style.display='none'; scan.classList.remove('is-on'); scanBar.style.width='0%'; }, 1200);
+  });
+  listen('workshop-color-progress', ev=>{
+    const p = ev.payload || {};
+    if(Number(p.scanId) !== state.color.scanId) return;
+    state.color.scanned = p.scanned || 0;
+    state.color.matched = p.matched || 0;
+    const scanFile = $('scanFile'), scanBar = $('scanBar');
+    if(scanFile) scanFile.textContent = 'color search: '+(p.scanned||0)+' previews scanned · '+(p.matched||0)+' matches';
+    if(scanBar){
+      const frac = (p.page || 1) / Math.max(1, p.maxPages || state.color.depth);
+      scanBar.style.width = Math.min(92, 8 + 84 * frac) + '%';
+    }
   });
   listen('workshop-download-progress', ev=>{
     const p = ev.payload || {};
@@ -1996,6 +2168,10 @@ function refreshAfterFilterChange(){
   renderSidebar();
   updateExactVisibility();
   if(state.tab==='workshop' && state.steamOn){
+    if(colorActive()){
+      scheduleColorSearch(350);
+      return;
+    }
     clearTimeout(_wsTagTimer);
     _wsTagTimer = setTimeout(() => {
       state.wsPage = 1; state.wsLoading = false;
@@ -2048,10 +2224,32 @@ filterPanel.addEventListener('click', e => {
   }
 });
 
+filterPanel.addEventListener('input', e => {
+  const t = e.target;
+  if(t.id === 'colorPick'){
+    state.color.value = t.value;
+    saveFilterState();
+    if(colorActive()) scheduleColorSearch(300);
+  } else if(t.id === 'colorTolerance'){
+    state.color.tolerance = Math.max(0, Math.min(100, +t.value || 0));
+    const out = $('colorTolVal');
+    if(out) out.textContent = String(state.color.tolerance);
+    saveFilterState();
+    if(colorActive()) scheduleColorSearch(450);
+  }
+});
+
 filterPanel.addEventListener('change', e => {
+  if(e.target.id === 'colorDepth'){
+    state.color.depth = [6,12,24].includes(+e.target.value) ? +e.target.value : 12;
+    saveFilterState();
+    if(colorActive()) scheduleColorSearch(80);
+    return;
+  }
   const c = e.target.closest('.chk');
   if(!c) return;
   const f = curFilter();
+  const group = c.dataset.fgroup, key = c.dataset.fkey;
   const cfg = c.dataset.fconfig;
   if(cfg){
     if(cfg === 'Anime'){
@@ -2067,7 +2265,24 @@ filterPanel.addEventListener('change', e => {
     refreshAfterFilterChange();
     return;
   }
-  const group = c.dataset.fgroup, key = c.dataset.fkey;
+  if(group === 'temp' && key === 'colorEnabled'){
+    state.color.enabled = c.checked;
+    saveFilterState();
+    renderSidebar();
+    if(state.color.enabled){
+      scheduleColorSearch(100);
+    } else if(state.colorMode){
+      cancelColorScan();
+      state.colorMode = false;
+      state.wsItems = [];
+      state.wsTotal = 0;
+      state.wsPage = 1;
+      state.wsLoading = false;
+      if(state.tab === 'workshop' && state.steamOn) runWorkshopQuery();
+      else applyFilters();
+    }
+    return;
+  }
   if(!group || !key) return;
   if(group === 'utilitytags'){
     // Native checkboxes captured the click, so derive the next state from the
@@ -2090,7 +2305,8 @@ function setExactMatch(on){
   syncExactBoxes();
   if(state.tab==='workshop' && state.steamOn){
     state.wsPage = 1; state.wsLoading = false;
-    runWorkshopQuery();
+    if(colorActive()) scheduleColorSearch(0);
+    else runWorkshopQuery();
   } else {
     applyFilters();
   }
@@ -2119,7 +2335,8 @@ function doSearch(val){
     saveFilterState();
     state.wsPage = 1;
     state.wsLoading = false; // allow re-fire
-    runWorkshopQuery();
+    if(colorActive()) scheduleColorSearch(0);
+    else runWorkshopQuery();
   } else {
     applyFilters();
   }
@@ -2258,6 +2475,7 @@ $('menuStop').addEventListener('click', stopWallpaper);
 
 /* ---------- Workshop: page nav + sort ---------- */
 function wsGoPage(page) {
+  if (state.colorMode) return;
   if (page < 1) return;
   state.wsPage = page;
   state.wsLoading = false;
@@ -2274,7 +2492,8 @@ $('sortSelect').addEventListener('change', e => {
   saveFilterState();
   state.wsPage = 1;
   state.wsLoading = false;
-  runWorkshopQuery();
+  if(colorActive()) scheduleColorSearch(0);
+  else runWorkshopQuery();
 });
 
 /* window controls (decorations:false) */

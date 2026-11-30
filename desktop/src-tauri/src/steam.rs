@@ -279,7 +279,7 @@ pub async fn steam_status(state: tauri::State<'_, SteamState>) -> Result<serde_j
     Ok(serde_json::json!({ "on": state.is_enabled().await }))
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryArgs {
     pub page: Option<u32>,
@@ -298,26 +298,16 @@ pub struct QueryArgs {
     pub mobile_compatible: Option<bool>,
 }
 
-/// `workshop_query` — issue a UGC query for all Wallpaper Engine workshop items,
-/// filterable by text/tags. Emits `workshop-query-results` with items array.
+/// Run one UGC page and return owned items + total result count.
 ///
-/// NOTE: `query_all` returns Items only; tags from the response are the real author tags,
-/// NOT a heuristic. We request long descriptions + key-value tags + previews (default on).
-#[tauri::command]
-pub async fn workshop_query(
-    app: AppHandle,
-    state: tauri::State<'_, SteamState>,
-    args: Option<QueryArgs>,
-) -> Result<serde_json::Value, String> {
-    let client = {
-        let g = state.client.lock().await;
-        match g.clone() {
-            Some(c) => c,
-            None => return Err("Steam Mode is off".into()),
-        }
-    };
-    let args = args.unwrap_or_default();
+/// The Steamworks API is callback based, so the callback converts the borrowed
+/// `QueryResults` into owned `WorkshopItem`s and wakes the awaiting task.
+async fn query_page(
+    client: &Client,
+    args: &QueryArgs,
+) -> Result<(Vec<WorkshopItem>, u32), String> {
     let page = args.page.unwrap_or(1).max(1);
+    let (q, subscribed_set) = {
     let ugc = client.ugc();
     // Wallpaper Engine's exact sort order. Trend queries use SetRankedByTrendDays
     // (365 / 30 / 7 / 1 days); the other modes map directly to Steam's query types.
@@ -378,33 +368,73 @@ pub async fn workshop_query(
         .iter()
         .map(|p| p.0)
         .collect();
+    (q, subscribed_set)
+    };
     let client_for_cb = client.clone();
-    let app_h = app.clone();
-    q.fetch(move |res: Result<QueryResults<'_>, SteamError>| match res {
-        Ok(results) => {
-            let total = results.total_results();
-            let count = results.returned_results();
-            let ugc_cb = client_for_cb.ugc();
-            let mut items: Vec<WorkshopItem> = Vec::with_capacity(count as usize);
-            for i in 0..count {
-                if let Some(qr) = results.get(i) {
-                    let preview_url = results.preview_url(i).unwrap_or_default();
-                    let pfid = qr.published_file_id.0;
-                    let subscribed = subscribed_set.contains(&pfid);
-                    let st = ugc_cb.item_state(qr.published_file_id);
-                    let installed = st.contains(ItemState::INSTALLED);
-                    let dir = if installed {
-                        ugc_cb
-                            .item_install_info(qr.published_file_id)
-                            .map(|i| i.folder)
-                            .unwrap_or_default()
-                    } else {
-                        String::new()
-                    };
-                    items.push(item_from_query(&qr, preview_url, subscribed, installed, dir));
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(Vec<WorkshopItem>, u32), String>>();
+    q.fetch(move |res: Result<QueryResults<'_>, SteamError>| {
+        let out = match res {
+            Ok(results) => {
+                let total = results.total_results();
+                let count = results.returned_results();
+                let ugc_cb = client_for_cb.ugc();
+                let mut items: Vec<WorkshopItem> = Vec::with_capacity(count as usize);
+                for i in 0..count {
+                    if let Some(qr) = results.get(i) {
+                        let preview_url = results.preview_url(i).unwrap_or_default();
+                        let pfid = qr.published_file_id.0;
+                        let subscribed = subscribed_set.contains(&pfid);
+                        let st = ugc_cb.item_state(qr.published_file_id);
+                        let installed = st.contains(ItemState::INSTALLED);
+                        let dir = if installed {
+                            ugc_cb
+                                .item_install_info(qr.published_file_id)
+                                .map(|i| i.folder)
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        items.push(item_from_query(&qr, preview_url, subscribed, installed, dir));
+                    }
                 }
+                Ok((items, total))
             }
-            let _ = app_h.emit(
+            Err(e) => Err(format!("{e:?}")),
+        };
+        let _ = tx.send(out);
+    });
+
+    match tokio::time::timeout(std::time::Duration::from_secs(25), rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("Steam query callback dropped".into()),
+        Err(_) => Err("Steam query timed out".into()),
+    }
+}
+
+/// `workshop_query` — issue a UGC query for all Wallpaper Engine workshop items,
+/// filterable by text/tags. Emits `workshop-query-results` with items array.
+///
+/// NOTE: `query_all` returns Items only; tags from the response are the real author tags,
+/// NOT a heuristic. We request long descriptions + key-value tags + previews (default on).
+#[tauri::command]
+pub async fn workshop_query(
+    app: AppHandle,
+    state: tauri::State<'_, SteamState>,
+    args: Option<QueryArgs>,
+) -> Result<serde_json::Value, String> {
+    let client = {
+        let g = state.client.lock().await;
+        match g.clone() {
+            Some(c) => c,
+            None => return Err("Steam Mode is off".into()),
+        }
+    };
+    let args = args.unwrap_or_default();
+    let page = args.page.unwrap_or(1).max(1);
+
+    match query_page(&client, &args).await {
+        Ok((items, total)) => {
+            let _ = app.emit(
                 "workshop-query-results",
                 serde_json::json!({
                     "ok": true,
@@ -415,13 +445,151 @@ pub async fn workshop_query(
             );
         }
         Err(e) => {
-            let _ = app_h.emit(
+            let _ = app.emit(
                 "workshop-query-results",
-                serde_json::json!({ "ok": false, "error": format!("{e:?}") }),
+                serde_json::json!({ "ok": false, "error": e }),
             );
         }
-    });
+    }
     Ok(serde_json::json!({ "ok": true, "queued": true }))
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorSearchArgs {
+    #[serde(flatten)]
+    pub query: QueryArgs,
+    pub color: String,
+    /// Maximum CIEDE2000 distance (0 = exact, 50 = very broad).
+    #[serde(default)]
+    pub tolerance: Option<f64>,
+    /// How many result pages to scan (50 items each).
+    #[serde(default)]
+    pub max_pages: Option<u32>,
+    /// Stop once this many matches were found.
+    #[serde(default)]
+    pub target: Option<u32>,
+    /// Frontend token so stale progress events can be ignored.
+    #[serde(default)]
+    pub scan_id: Option<u64>,
+}
+
+/// `workshop_color_search` — scan the current Workshop query page by page,
+/// extract tiny palettes from compressed previews, and return only items whose
+/// palette contains the requested colour. Matching is CIEDE2000 in CIE Lab.
+#[tauri::command]
+pub async fn workshop_color_search(
+    app: AppHandle,
+    state: tauri::State<'_, SteamState>,
+    args: ColorSearchArgs,
+) -> Result<serde_json::Value, String> {
+    let client = {
+        let g = state.client.lock().await;
+        match g.clone() {
+            Some(c) => c,
+            None => return Err("Steam Mode is off".into()),
+        }
+    };
+    let target = crate::colors::hex_to_lab(&args.color)
+        .ok_or_else(|| format!("invalid colour: {}", args.color))?;
+    let tolerance = args.tolerance.unwrap_or(18.0).clamp(0.0, 100.0);
+    let max_pages = args.max_pages.unwrap_or(12).clamp(1, 50);
+    let target_count = args.target.unwrap_or(60).max(1) as usize;
+    let scan_id = args.scan_id.unwrap_or(0);
+
+    let mut cache = crate::colors::load_cache();
+    let mut matches: Vec<WorkshopItem> = Vec::new();
+    let mut scanned: u32 = 0;
+    let mut total_results: u32 = 0;
+    let mut pages_done: u32 = 0;
+
+    for page in 1..=max_pages {
+        let mut qargs = args.query.clone();
+        qargs.page = Some(page);
+        let (items, total) = match query_page(&client, &qargs).await {
+            Ok(v) => v,
+            Err(e) => {
+                if page == 1 {
+                    return Err(e);
+                }
+                break;
+            }
+        };
+        pages_done = page;
+        total_results = total;
+        if items.is_empty() {
+            break;
+        }
+        scanned += items.len() as u32;
+
+        let _ = app.emit(
+            "workshop-color-progress",
+            serde_json::json!({
+                "scanId": scan_id,
+                "page": pages_done,
+                "maxPages": max_pages,
+                "scanned": scanned,
+                "matched": matches.len(),
+                "total": total_results,
+                "stage": "previews",
+            }),
+        );
+
+        // Palettes are computed on a blocking worker pool; move the cache in and
+        // back so the async runtime is never blocked on HTTP/ImageMagick.
+        let metas: Vec<(String, String)> = items
+            .iter()
+            .map(|w| (w.id.clone(), w.preview.clone()))
+            .collect();
+        let (next_cache, palettes) = {
+            let mut c = cache;
+            let metas_for_worker = metas;
+            tokio::task::spawn_blocking(move || {
+                let palettes = crate::colors::ensure_palettes(&mut c, &metas_for_worker, 10);
+                (c, palettes)
+            })
+            .await
+            .map_err(|e| format!("colour worker: {e}"))?
+        };
+        cache = next_cache;
+        crate::colors::save_cache(&cache);
+
+        for item in items {
+            if let Some(palette) = palettes.get(&item.id) {
+                if crate::colors::palette_matches(palette, target, tolerance) {
+                    matches.push(item);
+                }
+            }
+        }
+
+        let _ = app.emit(
+            "workshop-color-progress",
+            serde_json::json!({
+                "scanId": scan_id,
+                "page": pages_done,
+                "maxPages": max_pages,
+                "scanned": scanned,
+                "matched": matches.len(),
+                "total": total_results,
+            }),
+        );
+
+        if matches.len() >= target_count {
+            break;
+        }
+        if pages_done.saturating_mul(50) >= total_results {
+            break;
+        }
+    }
+
+    crate::colors::save_cache(&cache);
+    Ok(serde_json::json!({
+        "ok": true,
+        "items": matches,
+        "scanned": scanned,
+        "total": total_results,
+        "pages": pages_done,
+    }))
 }
 
 /// `workshop_subscribe` — subscribe and start background download. Steam handles the transfer;
@@ -585,5 +753,34 @@ async fn poll_download(client: Client, pfid: PublishedFileId, id_str: String, ap
             );
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_search_args_flatten_query_fields() {
+        let args: ColorSearchArgs = serde_json::from_value(serde_json::json!({
+            "page": 1,
+            "searchText": "red",
+            "requiredTags": ["Approved"],
+            "excludedTags": ["Mature"],
+            "sort": "most_recent",
+            "mobileCompatible": true,
+            "color": "#ff3366",
+            "tolerance": 15.0,
+            "maxPages": 24,
+            "target": 60,
+            "scanId": 7
+        }))
+        .unwrap();
+        assert_eq!(args.color, "#ff3366");
+        assert_eq!(args.query.sort.as_deref(), Some("most_recent"));
+        assert_eq!(args.query.search_text.as_deref(), Some("red"));
+        assert_eq!(args.query.required_tags, Some(vec!["Approved".to_string()]));
+        assert!(args.query.mobile_compatible.unwrap_or(false));
+        assert_eq!(args.max_pages, Some(24));
+        assert_eq!(args.scan_id, Some(7));
     }
 }

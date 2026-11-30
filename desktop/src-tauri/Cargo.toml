@@ -40,6 +40,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 steamworks = { version = "0.13", features = ["serde"] }
 axum = { version = "0.8", features = ["http1", "tokio"] }
 tower-http = { version = "0.6", features = ["cors"] }
+ureq = "2.12"
 
 [profile.release]
 panic = "abort"

@@ -4,6 +4,7 @@ pub mod index;
 pub mod props;
 pub mod settings;
 pub mod state;
+mod colors;
 mod steam;
 
 use index::{RescanResult, Wallpaper};
@@ -287,6 +288,7 @@ pub fn run() {
             steam::steam_mode_off,
             steam::steam_status,
             steam::workshop_query,
+            steam::workshop_color_search,
             steam::workshop_subscribe,
             steam::workshop_unsubscribe,
         ])
